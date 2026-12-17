@@ -10,7 +10,9 @@
 .NOTES
     Autor: Marcos Lopes da Silva
     Data: 27/07/2026
-    Versao: 1.3 (20/11/2026) - execucao elevada com conta admin do Entra ID,
+    Versao: 1.4 (17/12/2026) - modo de execucao escolhido no inicio (administrador
+            via UAC ou usuario atual sem elevacao); script unico, sem .bat.
+    Versao 1.3 (20/11/2026) - execucao elevada com conta admin do Entra ID,
             laudo salvo no Downloads do colaborador logado, e-mail detectado
             automaticamente, diagnostico rapido removido.
     
@@ -28,7 +30,10 @@ param(
     # Garantem que o laudo seja salvo no perfil do COLABORADOR, e nao do admin.
     [string]$UsuarioSID,
     [string]$PastaDestino,
-    [string]$EmailColaborador
+    [string]$EmailColaborador,
+    # Auto: pergunta no inicio. Admin: reabre elevado (UAC). Usuario: segue na sessao atual, sem elevacao.
+    [ValidateSet('Auto','Admin','Usuario')]
+    [string]$Modo = 'Auto'
 )
 
 # ========================
@@ -969,8 +974,22 @@ function Show-Progress {
     Write-Host $Texto -ForegroundColor Gray -NoNewline
 }
 
-# Verificar administrador
-if (-not (Test-Administrator)) {
+# Modo de execucao
+$IsAdmin = Test-Administrator
+$ModoExecucao = $Modo
+if (-not $IsAdmin -and -not $UsuarioSID -and $Modo -eq 'Auto') {
+    Write-UiHeader -Etapa "Modo de execucao"
+    Write-Host "    [1] Conta administradora (UAC) - laudo completo" -ForegroundColor Gray
+    Write-Host "    [2] Usuario atual, sem elevacao - testes e laudo parcial" -ForegroundColor Gray
+    Write-Host "        (conta local ou conta Microsoft corporativa)" -ForegroundColor DarkGray
+    Write-Host ""
+    do {
+        $Escolha = (Read-UiInput "Escolha 1 ou 2").Trim()
+    } until ($Escolha -in '1','2')
+    $ModoExecucao = if ($Escolha -eq '1') { 'Admin' } else { 'Usuario' }
+}
+
+if (-not $IsAdmin -and $ModoExecucao -eq 'Admin') {
     Write-UiHeader -Etapa "Autorizacao"
     Write-UiStatus "Esta verificacao requer autorizacao administrativa." INFO
     Write-UiStatus "Informe as credenciais administrativas na janela do Windows." INFO
@@ -1016,6 +1035,9 @@ if (-not (Test-Administrator)) {
 }
 
 Write-UiHeader -Etapa ("Sessao iniciada em " + (Get-Date -Format "dd/MM/yyyy HH:mm"))
+if (-not $IsAdmin) {
+    Write-UiStatus "Sem elevacao: eventos de seguranca e alguns dados de hardware podem ficar indisponiveis." AVISO
+}
 
 # ========================
 # CONFIGURACOES
@@ -1074,14 +1096,17 @@ if ($EmailColaborador) {
     Write-UiField "Conta Microsoft" $EmailColaborador
 } else {
     Write-UiStatus "Conta corporativa nao identificada automaticamente." AVISO
-    do {
-        $EmailColaborador = (Read-UiInput "Conta Microsoft (@$DominioCorporativo)").Trim().ToLower()
-        if (-not (Test-EmailCorporativo $EmailColaborador)) {
-            Write-UiStatus "Informe um e-mail corporativo valido (ex.: joao.silva@$DominioCorporativo)." ERRO
-        }
-    } until (Test-EmailCorporativo $EmailColaborador)
+    Write-UiStatus "Digite o e-mail corporativo do colaborador ou ENTER para pular." INFO
+    while ($true) {
+        $Entrada = (Read-UiInput "Conta Microsoft (@$DominioCorporativo)").Trim().ToLower()
+        if (-not $Entrada) { $EmailColaborador = ""; break }
+        if (Test-EmailCorporativo $Entrada) { $EmailColaborador = $Entrada; break }
+        Write-UiStatus "E-mail fora do dominio @$DominioCorporativo. Tente novamente ou ENTER para pular." ERRO
+    }
 }
 Write-UiField "Operador" $AdminExecutor
+$ModoAtual = if ($IsAdmin) { 'Administrador (elevado)' } else { 'Usuario sem elevacao' }
+Write-UiField "Modo" $ModoAtual
 
 Write-UiSection "DADOS DO ATENDIMENTO"
 $NomeTecnico      = Read-UiInput "Responsavel pelo atendimento"
@@ -1339,7 +1364,7 @@ $HtmlContent = @"
     </tr>
     <tr>
         <td>E-mail do Colaborador:</td>
-        <td colspan="3">$(ConvertTo-HtmlSafe $EmailColaborador)</td>
+        <td colspan="3">$(if ($EmailColaborador) { ConvertTo-HtmlSafe $EmailColaborador } else { 'Nao informado' })</td>
     </tr>
     <tr>
         <td>Responsavel Tecnico:</td>
@@ -1632,9 +1657,7 @@ if ($MyInvocation.MyCommand.Path -like "$PublicCopy\*") {
     Remove-Item -Path $PublicCopy -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# A janela elevada e separada do .bat: pausar para o tecnico ler o resultado
-if ($UsuarioSID) {
-    Write-Host ""
-    Write-Host "    Pressione ENTER para encerrar." -ForegroundColor DarkGray -NoNewline
-    [void](Read-Host)
-}
+# Pausa para o tecnico ler o resultado antes de a janela fechar
+Write-Host ""
+Write-Host "    Pressione ENTER para encerrar." -ForegroundColor DarkGray -NoNewline
+[void](Read-Host)
